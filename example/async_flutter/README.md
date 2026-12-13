@@ -1,16 +1,26 @@
-# async_flutter
+# async_queue Flutter demos
 
-A new Flutter project.
+A Flutter app that shows what `async_queue` does, one feature per screen, plus a realistic use case. Every screen has a live log of the queue's events.
 
-## Getting Started
+| Screen | Shows |
+| --- | --- |
+| Basics | FIFO order, labels, `currentJobUpdate`, `stop()` cancelling the waiting job |
+| Typed results | `add<T>` typed futures, chaining with `ctx.previousResult` |
+| Retries | `retries`, `retryIf`, `retryDelay`, `ctx.attempt` |
+| Priority & pause | `priority`, `pause()`, `resume()`, `stop()`, `size` / `isRunning` / `isPaused` |
+| Duplicate labels | `onDuplicate`: `allow`, `join` and `drop` |
+| Album upload (use case) | Resumable chunked uploads over a flaky network, offline mode, cancel all, upload-first priority, and a final publish step |
 
-This project is a starting point for a Flutter application.
+The backend is fake (`lib/shared/fake_api.dart`): requests take time, can be told to fail, and stop at once when their `CancelToken` is cancelled, like dio's.
 
-A few resources to get you started if this is your first Flutter project:
+## Run
 
-- [Lab: Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Cookbook: Useful Flutter samples](https://docs.flutter.dev/cookbook)
+```bash
+flutter run
+```
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+## Test
+
+```bash
+flutter test
+```
