@@ -222,15 +222,14 @@ void main() {
       final q = AsyncQueue.autoStart();
       final List<int> res = [];
 
-      q.addJob((_) => Future.delayed(
-          const Duration(milliseconds: 100), () {
-        res.add(1);
-        q.stop();
-      }));
-      q.addJob((_) => Future.delayed(
-          const Duration(milliseconds: 100), () => res.add(2)));
-      q.addJob((_) => Future.delayed(
-          const Duration(milliseconds: 100), () => res.add(3)));
+      q.addJob((_) => Future.delayed(const Duration(milliseconds: 100), () {
+            res.add(1);
+            q.stop();
+          }));
+      q.addJob((_) =>
+          Future.delayed(const Duration(milliseconds: 100), () => res.add(2)));
+      q.addJob((_) =>
+          Future.delayed(const Duration(milliseconds: 100), () => res.add(3)));
 
       await Future.delayed(const Duration(milliseconds: 400));
       expect(res, [1]);

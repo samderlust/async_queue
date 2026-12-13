@@ -1,3 +1,18 @@
+## 3.0.1
+
+### Bug Fixes
+- `stop()` / `clear()` now complete the futures of unfinished jobs (including the running one) with a new `QueueStoppedException`. Before, `await q.addJob(...)` could wait forever after a stop.
+- calling `stop()` on an idle queue no longer makes the next `start()` exit without running any jobs.
+- a job still running when `stop()` is called can no longer change the queue after it finishes (it used to be able to mark or remove a newly added job and emit a bogus `retryJob` event).
+- `clear(callBack)` now calls the callback (it was ignored).
+- a job that calls `retry()` and then throws is counted as one retry, not two.
+- jobs added without a `label` are no longer treated as duplicates of each other. Their generated timestamp labels could collide (often on web, where the clock is in milliseconds), so with `allowDuplicate: false` a second unlabeled job was silently dropped, or threw `DuplicatedLabelException` with `throwIfDuplicate: true`. Only labels you pass are checked for duplicates now.
+- exceptions now have a readable `toString()`, e.g. `ClosedQueueException: Closed Queue` instead of `Instance of 'ClosedQueueException'`.
+
+### Docs
+- add pub.dev badges to README.
+- document `QueueStoppedException` and that timed-out jobs keep running in the background.
+
 ## 3.0.0
 
 ### New Features

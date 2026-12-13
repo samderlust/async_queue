@@ -7,12 +7,12 @@ void main() {
       final q = AsyncQueue.autoStart();
       final List<int> res = [];
 
-      q.addJob((_) => Future.delayed(
-          const Duration(milliseconds: 200), () => res.add(1)));
-      q.addJob((_) => Future.delayed(
-          const Duration(milliseconds: 200), () => res.add(2)));
-      q.addJob((_) => Future.delayed(
-          const Duration(milliseconds: 200), () => res.add(3)));
+      q.addJob((_) =>
+          Future.delayed(const Duration(milliseconds: 200), () => res.add(1)));
+      q.addJob((_) =>
+          Future.delayed(const Duration(milliseconds: 200), () => res.add(2)));
+      q.addJob((_) =>
+          Future.delayed(const Duration(milliseconds: 200), () => res.add(3)));
 
       // Pause while first job is still running
       await Future.delayed(const Duration(milliseconds: 100));

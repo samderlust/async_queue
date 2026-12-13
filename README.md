@@ -1,8 +1,12 @@
-[!["Buy Me A Coffee"](https://www.buymeacoffee.com/assets/img/custom_images/orange_img.png)](https://www.buymeacoffee.com/samderlust)
+# async_queue
+[![pub package](https://img.shields.io/pub/v/async_queue.svg)](https://pub.dev/packages/async_queue)
+[![pub points](https://img.shields.io/pub/points/async_queue)](https://pub.dev/packages/async_queue/score)
+[![style: lints](https://img.shields.io/badge/style-lints-0175C2.svg)](https://pub.dev/packages/lints)
+[![platform: Dart | Flutter](https://img.shields.io/badge/platform-Dart%20%7C%20Flutter-blue.svg)](https://pub.dev/packages/async_queue)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?logo=buymeacoffee&logoColor=black)](https://www.buymeacoffee.com/samderlust)
 
-# Async Queue - ensure your list of async tasks execute in order
-
-This dart package ensures your pack of async tasks executes in order, one after the other.
+Ensure your list of async tasks executes in order, one after the other — FIFO, with priorities, retries, timeouts, and pause/resume.
 
 ## What's new in v3.0.0
 
@@ -126,6 +130,16 @@ final user = await userFuture;     // "Sam"
 final posts = await postsFuture;   // [Post, Post, ...]
 ```
 
+If the queue is stopped (`stop()` / `clear()`) before a job finishes, its future completes with a `QueueStoppedException` (v3.0.1+):
+
+```dart
+try {
+  final result = await q.addJob((_) => fetchData());
+} on QueueStoppedException {
+  // queue was stopped before this job finished
+}
+```
+
 ### Automatic retry on exceptions (v3.0.0+)
 
 Jobs that throw are automatically retried up to `retryTime` times. You no longer need to catch errors and call `retry()` manually (though you still can for custom logic).
@@ -182,6 +196,8 @@ Auto-fail a job if it exceeds a duration. Timed-out jobs trigger auto-retry like
 ```dart
 q.addJob((_) => slowTask(), timeout: Duration(seconds: 30));
 ```
+
+> **Note:** Dart can't cancel a running `Future`. A timed-out job keeps running in the background, and if it is retried, the retry starts while the old attempt may still be running. Make jobs with a timeout safe to run more than once, or use your own cancel token.
 
 ### Tell queue to retry a job
 

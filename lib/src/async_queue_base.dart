@@ -1,5 +1,5 @@
-import 'package:async_queue/src/exceptions.dart';
-import 'package:async_queue/src/interfaces.dart';
+import 'exceptions.dart';
+import 'interfaces.dart';
 
 import 'async_node.dart';
 import 'queue_event.dart';
@@ -17,8 +17,13 @@ class AsyncQueue extends AsyncQueueInterface {
   bool _isRunning = false;
   QueueListener? _listener;
   bool _isClosed = false;
-  bool _isForcedStop = false;
   bool _isPaused = false;
+
+  /// Incremented by [stop]. A [start] loop only keeps running (and only
+  /// touches queue state when it ends) while its captured run id is current,
+  /// so a stale loop left over from before a [stop] can never interfere
+  /// with a new run.
+  int _runId = 0;
   final Map<Object, int> _map = {};
   dynamic _previousResult;
 
@@ -94,12 +99,28 @@ class AsyncQueue extends AsyncQueueInterface {
   ///
   /// would be useful if want to stop the queue when a job fails
   /// [callBack] is where use can call cancelToken or side effect
+  ///
+  /// Futures returned by [addJob] for jobs that have not finished yet
+  /// (including the one currently running) complete with a
+  /// [QueueStoppedException].
   @override
   void stop([Function? callBack]) {
     if (callBack != null) callBack();
     _currentJobUpdater?.call(null);
 
-    _isForcedStop = true;
+    var node = _first;
+    while (node != null) {
+      if (!node.completer.isCompleted) {
+        node.completer.completeError(
+          QueueStoppedException('Queue was stopped before job finished'),
+        );
+      }
+      final next = node.next;
+      node.next = null;
+      node = next;
+    }
+
+    _runId++;
     _isRunning = false;
     _first = null;
     _last = null;
@@ -130,10 +151,7 @@ class AsyncQueue extends AsyncQueueInterface {
   ///
   /// [callBack] is where use can call cancelToken or side effect
   @override
-  void clear([Function? callBack]) {
-    stop();
-    _map.clear();
-  }
+  void clear([Function? callBack]) => stop(callBack);
 
   /// retry
   @override
@@ -193,9 +211,15 @@ class AsyncQueue extends AsyncQueueInterface {
       timeout: timeout,
     );
 
-    if (_map.containsKey(newNode.label)) {
+    // Only labels the caller chose take part in the duplicate check. The
+    // generated timestamp label of an unlabeled job can collide with another
+    // one added in the same tick (millisecond clock on web), which used to
+    // drop or throw for perfectly distinct jobs.
+    if (label == null) {
+      _enqueue(newNode);
+    } else if (_map.containsKey(label)) {
       if (allowDuplicate) {
-        _updateQueueMap(newNode.label);
+        _updateQueueMap(label);
         _enqueue(newNode);
       } else {
         if (throwIfDuplicate) {
@@ -208,7 +232,7 @@ class AsyncQueue extends AsyncQueueInterface {
     } else {
       _enqueue(newNode);
 
-      _updateQueueMap(newNode.label);
+      _updateQueueMap(label);
     }
 
     if (_autoRun) start();
@@ -248,11 +272,11 @@ class AsyncQueue extends AsyncQueueInterface {
   Future<void> start() async {
     if (size == 0 || _isRunning) return;
 
+    final runId = _runId;
     _isRunning = true;
     _emitEvent(QueueEventType.queueStart);
 
-    while (size > 0) {
-      if (_isForcedStop) break;
+    while (size > 0 && runId == _runId) {
       if (_isPaused) {
         _isRunning = false;
         return;
@@ -260,7 +284,11 @@ class AsyncQueue extends AsyncQueueInterface {
       await _dequeue();
     }
 
-    _isForcedStop = false;
+    if (runId != _runId) {
+      // Stopped while running. Leave state alone: a newer run may own it.
+      if (!_isRunning) _emitEvent(QueueEventType.queueEnd);
+      return;
+    }
     _isRunning = false;
     _previousResult = null;
     _emitEvent(QueueEventType.queueEnd);
@@ -305,80 +333,54 @@ class AsyncQueue extends AsyncQueueInterface {
   }
 
   /// remove node, execute job
-  Future _dequeue() async {
-    if (_first == null) return;
-    final jobLabel = _first!.label;
+  Future<void> _dequeue() async {
+    final currentNode = _first;
+    if (currentNode == null) return;
+    final jobLabel = currentNode.label;
 
     _currentJobUpdater?.call(jobLabel);
+    _emitEvent(QueueEventType.beforeJob, jobLabel);
 
-    var currentNode = _first!;
-
-    _emitEvent(QueueEventType.beforeJob, _first!.label);
-
+    Object? error;
+    var failed = false;
     try {
-      _previousResult = await _first!.run(_previousResult);
+      final result = await currentNode.run(_previousResult);
+      // [stop] was called while the job ran: drop the stale result.
+      if (!identical(_first, currentNode)) return;
+      _previousResult = result;
     } catch (e) {
-      //incase [stop] is called inside job
-      if (_first == null) return;
+      if (!identical(_first, currentNode)) return;
+      failed = true;
+      error = e;
 
-      _emitEvent(QueueEventType.jobError, _first!.label);
-      onError?.call(e, _first!.label);
-      retry();
-
-      // remove node from queue if retry limit reached
-      if (_first!.state == JobState.failed) {
-        if (!currentNode.completer.isCompleted) {
-          currentNode.completer.completeError(e);
-        }
-        if (_size == 1) {
-          _first = null;
-          _last = null;
-        } else {
-          _first = currentNode.next;
-          currentNode.next = null;
-        }
-        if (_map.containsKey(jobLabel)) {
-          _map.remove(jobLabel);
-        }
-        _size--;
-        _emitEvent(QueueEventType.afterJob, currentNode.label);
-      } else {
-        _emitEvent(QueueEventType.retryJob, currentNode.label);
-        if (currentNode.retryDelay != null) {
-          await Future.delayed(currentNode.retryDelay!);
-        }
-      }
-
-      _currentJobUpdater?.call(null);
-      return;
+      _emitEvent(QueueEventType.jobError, jobLabel);
+      onError?.call(e, jobLabel);
+      // If the job already called retry() itself before throwing,
+      // don't count this failure a second time.
+      if (currentNode.state == JobState.running) retry();
     }
 
-    //incase [stop] is called
-    if (_first == null) return;
-
-    if (_first!.state == JobState.running) {
-      _first!.state = JobState.done;
+    if (currentNode.state == JobState.running) {
+      currentNode.state = JobState.done;
     }
 
-    if (_first!.state == JobState.done || _first!.state == JobState.failed) {
+    if (currentNode.state == JobState.done ||
+        currentNode.state == JobState.failed) {
       if (!currentNode.completer.isCompleted) {
-        currentNode.completer.complete(_previousResult);
+        if (failed) {
+          currentNode.completer.completeError(error!);
+        } else {
+          currentNode.completer.complete(_previousResult);
+        }
       }
-      if (_size == 1) {
-        _first = null;
-        _last = null;
-      } else {
-        _first = currentNode.next;
-        currentNode.next = null;
-      }
-      //remove job from info map
-      if (_map.containsKey(jobLabel)) {
-        _map.remove(jobLabel);
-      }
+      _first = currentNode.next;
+      currentNode.next = null;
+      if (_first == null) _last = null;
+      _map.remove(jobLabel);
       _size--;
-      _emitEvent(QueueEventType.afterJob, currentNode.label);
+      _emitEvent(QueueEventType.afterJob, jobLabel);
     } else {
-      _emitEvent(QueueEventType.retryJob, currentNode.label);
+      _emitEvent(QueueEventType.retryJob, jobLabel);
       if (currentNode.retryDelay != null) {
         await Future.delayed(currentNode.retryDelay!);
       }
