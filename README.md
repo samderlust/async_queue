@@ -19,6 +19,31 @@ Ensure your list of async tasks executes in order, one after the other — FIFO,
 
 > **Heads-up for CI:** the deprecations show up as infos in `dart analyze` / `flutter analyze`. `flutter analyze` fails on infos by default, so a CI that runs it will fail after upgrading until you migrate (or pass `--no-fatal-infos`).
 
+## Why `add` instead of `addJob`?
+
+The same job, written both ways:
+
+```dart
+// addJob (3.0)
+final result = await q.addJob((prev) => api.getUser(), retryTime: 3);
+final user = result as User; // Future<dynamic>: cast by hand, typos found at runtime
+
+// add (3.1)
+final user = await q.add((ctx) => api.getUser(), retries: 3); // Future<User>
+```
+
+| | `addJob` | `add` |
+| --- | --- | --- |
+| **Result type** | `Future<dynamic>`; you cast | `Future<T>`, inferred from the job |
+| **Stopping** | `stop()` can't reach the running job; it keeps working in the background | `ctx.isCancelled`, `ctx.onCancel`, `ctx.throwIfCancelled()` let the job abort its request or loop |
+| **Retries** | On by default: every failure is retried once, a failed payment or POST included | Off by default; `retries` and `retryIf` say exactly which errors are retried |
+| **Timeouts** | `timeout:` stops waiting but not the job, so the next job can run alongside it | No queue timeout; set it on the call that does the work, where it really cancels |
+| **Duplicate labels** | Queue-wide bools; a duplicate's future quietly gives `null` (or throws, with `throwIfDuplicate`) | `onDuplicate`: `allow`, `join` (share the running job's future) or `drop` (fails with `DuplicateJobException`) |
+| **Retry from inside a job** | `q.retry()`, a call on the queue | `throw`; the error decides, through `retryIf` |
+| **What the job sees** | the previous result | `ctx`: previous result, label, attempt number and the cancel signal |
+
+In short: `add` lets the compiler check what a job returns, and gives you control over what happens to a job when it fails or the queue stops. `addJob` stays until 4.0.0, and both share one queue, so you can migrate one call at a time ([see below](#migrating-from-addjob)).
+
 ## Installing and import the library:
 
 Add the library to your pubspec.yaml dependencies:
@@ -97,6 +122,23 @@ q.add((ctx) {
 ```
 
 `previousResult` follows run order: with priorities it is the result of whichever job ran last. Awaiting each job's own future is usually clearer.
+
+### Update shared state inside the job
+
+The queue starts the next job as soon as one finishes, before code that awaits the finished job's future runs. So if a later job reads state, set that state inside the job, not after `await`:
+
+```dart
+// ❌ the publish job may run before `done` is set
+q.add((ctx) async => upload(photo)).then((_) => photo.done = true);
+q.add((ctx) async => publish(photos.where((p) => p.done)));
+
+// ✅ the upload job marks its own photo done before it ends
+q.add((ctx) async {
+  await upload(photo);
+  photo.done = true;
+});
+q.add((ctx) async => publish(photos.where((p) => p.done)));
+```
 
 ### Cancelling with stop()
 
@@ -177,7 +219,7 @@ After `close()`, the future of a new `add` fails with `ClosedQueueException`.
 
 ### onError callback
 
-Handle errors at the queue level. It is called on every failed attempt, and for errors thrown by `onCancel` callbacks.
+Handle errors at the queue level. It is called on every failed attempt, and for errors thrown by `onCancel` callbacks or by `retryIf`. Those two have no job future to fail, so without `onError` (or if it throws) they go to the current zone's uncaught error handler.
 
 ```dart
 final q = AsyncQueue(
@@ -237,6 +279,22 @@ Notes:
 - A codemod, `async_queue_migrate`, that rewrites these calls for you is planned for 3.1.0.
 
 ## Flutter use cases
+
+The [Flutter example](example/async_flutter) is a set of demos, one per feature, plus a full use case: a resumable album upload over a flaky network, with upload-first priority, offline mode as pause/resume, cancel all, and a publish step that runs last.
+
+When a widget owns a queue, stop it in `dispose()`. `stop()` calls your listener and `currentJobUpdate` callbacks right away, while the widget still counts as mounted, so replace them first:
+
+```dart
+@override
+void dispose() {
+  _queue
+    ..addQueueListener((_) {})
+    ..currentJobUpdate((_) {})
+    ..stop();
+  super.dispose();
+}
+```
+
 
 This package is useful when several widgets, on one screen or across screens, make async requests that depend on each other. For example:
 
