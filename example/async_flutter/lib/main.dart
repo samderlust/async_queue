@@ -58,6 +58,19 @@ class _MyHomePageState extends State<MyHomePage> {
         (jobLabel) => setState(() => _currentJobLabel = jobLabel as JobLabel?));
   }
 
+  /// Queues a job that waits [duration], then shows its result.
+  ///
+  /// If CLEAR stops the queue while the job waits, `ctx.isCancelled` is true
+  /// and the stale result is not shown.
+  void _addJob(JobLabel label, Duration duration) {
+    final name = 'Job ${label.index + 1}';
+    aQ.add(label: label, (ctx) async {
+      await Future.delayed(duration);
+      if (ctx.isCancelled || !mounted) return;
+      setState(() => _jobsList.add(name));
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -108,11 +121,7 @@ class _MyHomePageState extends State<MyHomePage> {
                 ElevatedButton(
                   onPressed: () {
                     setState(() => _clickList.add("button 1"));
-                    aQ.addJob(
-                      label: JobLabel.job1,
-                      (_) => Future.delayed(const Duration(milliseconds: 1000),
-                          () => setState(() => _jobsList.add("Job 1"))),
-                    );
+                    _addJob(JobLabel.job1, const Duration(milliseconds: 1000));
                   },
                   child: _currentJobLabel == JobLabel.job1
                       ? const CircularProgressIndicator()
@@ -122,11 +131,7 @@ class _MyHomePageState extends State<MyHomePage> {
                 ElevatedButton(
                   onPressed: () {
                     setState(() => _clickList.add("button 2"));
-                    aQ.addJob(
-                      label: JobLabel.job2,
-                      (_) => Future.delayed(const Duration(milliseconds: 4000),
-                          () => setState(() => _jobsList.add("Job 2"))),
-                    );
+                    _addJob(JobLabel.job2, const Duration(milliseconds: 4000));
                   },
                   child: _currentJobLabel == JobLabel.job2
                       ? const CircularProgressIndicator()
@@ -136,11 +141,7 @@ class _MyHomePageState extends State<MyHomePage> {
                 ElevatedButton(
                   onPressed: () {
                     setState(() => _clickList.add("button 3"));
-                    aQ.addJob(
-                      label: JobLabel.job3,
-                      (_) => Future.delayed(const Duration(milliseconds: 2000),
-                          () => setState(() => _jobsList.add("Job 3"))),
-                    );
+                    _addJob(JobLabel.job3, const Duration(milliseconds: 2000));
                   },
                   child: _currentJobLabel == JobLabel.job3
                       ? const CircularProgressIndicator()
@@ -150,11 +151,7 @@ class _MyHomePageState extends State<MyHomePage> {
                 ElevatedButton(
                   onPressed: () {
                     setState(() => _clickList.add("button 4"));
-                    aQ.addJob(
-                      label: JobLabel.job4,
-                      (_) => Future.delayed(const Duration(milliseconds: 1000),
-                          () => setState(() => _jobsList.add("Job 4"))),
-                    );
+                    _addJob(JobLabel.job4, const Duration(milliseconds: 1000));
                   },
                   child: _currentJobLabel == JobLabel.job4
                       ? const CircularProgressIndicator()

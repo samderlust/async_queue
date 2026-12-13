@@ -24,7 +24,7 @@ This is a prerelease. Pub does not give it to apps on `^3.0.0` unless they ask f
 - `addJob` is now a thin wrapper over the same internal path as `add`, so both share one queue, one order and one `previousResult` chain. Its behaviour is unchanged, including the timestamp label for unlabeled jobs.
 - `retry()` only affects jobs added with `addJob`. Jobs added with `add` use `retries` and `retryIf`.
 - Unlabeled `add` jobs have `jobLabel == null` in events and in `currentJobUpdate`; use `jobId` to tell them apart.
-- The Dart example uses `add`.
+- The Dart and Flutter examples use `add`. The Flutter example also checks `ctx.isCancelled`, so CLEAR no longer shows results of stopped jobs.
 
 ## 3.0.1
 
