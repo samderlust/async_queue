@@ -5,6 +5,7 @@ abstract class AsyncQueueInterface {
   void stop([Function? callBack]);
   void clear([Function? callBack]);
   void retry();
+  @Deprecated('Use add() instead. Removed in 4.0.0.')
   Future<dynamic> addJob(AsyncJob job,
       {Object? label,
       String? description,
@@ -12,6 +13,7 @@ abstract class AsyncQueueInterface {
       int priority,
       Duration? retryDelay,
       Duration? timeout});
+  @Deprecated('Use add() instead. Removed in 4.0.0.')
   Future<dynamic> addJobThrow(AsyncJob job,
       {Object? label,
       String? description,

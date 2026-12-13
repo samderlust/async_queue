@@ -1,7 +1,11 @@
+import 'dart:async';
+
+import 'duplicate_policy.dart';
 import 'exceptions.dart';
 import 'interfaces.dart';
 
 import 'async_node.dart';
+import 'job_context.dart';
 import 'queue_event.dart';
 import 'typedef.dart';
 
@@ -24,23 +28,43 @@ class AsyncQueue extends AsyncQueueInterface {
   /// so a stale loop left over from before a [stop] can never interfere
   /// with a new run.
   int _runId = 0;
+
+  /// Source of [AsyncNode.id].
+  int _nextJobId = 0;
   final Map<Object, int> _map = {};
   dynamic _previousResult;
 
   CurrentJobUpdater? _currentJobUpdater;
 
+  final bool _allowDuplicate;
+  final bool _throwIfDuplicate;
+
   /// allow to add multiple jobs with same label
   ///
-  /// label is required id you want to check job exists correctly
-  final bool allowDuplicate;
+  /// Applies to [addJob] only. Jobs added with [add] follow [onDuplicate].
+  @Deprecated('allowDuplicate only applies to addJob. Use add() with '
+      'onDuplicate instead: allowDuplicate: false becomes '
+      'onDuplicate: DuplicatePolicy.drop. Removed in 4.0.0.')
+  bool get allowDuplicate => _allowDuplicate;
 
   /// throw [DuplicatedLabelException] if duplicated job added
   ///
-  /// [allowDuplicate] must be false
-  final bool throwIfDuplicate;
+  /// Applies to [addJob] only. Jobs added with [add] follow [onDuplicate].
+  @Deprecated('throwIfDuplicate only applies to addJob. Use add() with '
+      'onDuplicate: DuplicatePolicy.drop instead: the duplicate\'s future '
+      'fails with DuplicateJobException. Removed in 4.0.0.')
+  bool get throwIfDuplicate => _throwIfDuplicate;
+
+  /// What [add] does with a job whose label is already in the queue.
+  ///
+  /// Defaults to [DuplicatePolicy.allow]. Only labels passed to [add] are
+  /// checked. Does not apply to [addJob].
+  final DuplicatePolicy onDuplicate;
 
   /// Called when a job throws an exception.
   /// Receives the error and the job's label.
+  ///
+  /// Also receives errors thrown by `JobContext.onCancel` callbacks.
   final QueueErrorHandler? onError;
 
   /// initialize normal queue
@@ -48,24 +72,41 @@ class AsyncQueue extends AsyncQueueInterface {
   /// which require user to explicitly call [start()]
   /// in order to execute all the jobs in the queue
   AsyncQueue({
-    this.allowDuplicate = true,
-    this.throwIfDuplicate = false,
+    @Deprecated('allowDuplicate only applies to addJob. Use add() with '
+        'onDuplicate instead: allowDuplicate: false becomes '
+        'onDuplicate: DuplicatePolicy.drop. Removed in 4.0.0.')
+    bool allowDuplicate = true,
+    @Deprecated('throwIfDuplicate only applies to addJob. Use add() with '
+        'onDuplicate: DuplicatePolicy.drop instead. Removed in 4.0.0.')
+    bool throwIfDuplicate = false,
     this.onError,
-  }) : assert(throwIfDuplicate ? !allowDuplicate : true);
+    this.onDuplicate = DuplicatePolicy.allow,
+  })  : _allowDuplicate = allowDuplicate,
+        _throwIfDuplicate = throwIfDuplicate,
+        assert(throwIfDuplicate ? !allowDuplicate : true);
 
   /// initialize auto queue
   ///
   /// which will execute the job when it added into the queue
   /// if there is an executing job, the new will have to wait for its turn
   factory AsyncQueue.autoStart({
+    @Deprecated('allowDuplicate only applies to addJob. Use add() with '
+        'onDuplicate instead: allowDuplicate: false becomes '
+        'onDuplicate: DuplicatePolicy.drop. Removed in 4.0.0.')
     bool? allowDuplicate,
+    @Deprecated('throwIfDuplicate only applies to addJob. Use add() with '
+        'onDuplicate: DuplicatePolicy.drop instead. Removed in 4.0.0.')
     bool? throwIfDuplicate,
     QueueErrorHandler? onError,
+    DuplicatePolicy onDuplicate = DuplicatePolicy.allow,
   }) =>
       AsyncQueue(
+        // ignore: deprecated_member_use_from_same_package
         allowDuplicate: allowDuplicate ?? true,
+        // ignore: deprecated_member_use_from_same_package
         throwIfDuplicate: throwIfDuplicate ?? false,
         onError: onError,
+        onDuplicate: onDuplicate,
       ).._autoRun = true;
 
   /// Queue listener, emit event that indicate state of the queue
@@ -100,24 +141,21 @@ class AsyncQueue extends AsyncQueueInterface {
   /// would be useful if want to stop the queue when a job fails
   /// [callBack] is where use can call cancelToken or side effect
   ///
-  /// Futures returned by [addJob] for jobs that have not finished yet
-  /// (including the one currently running) complete with a
+  /// The running job's [JobContext] is cancelled: its `isCancelled` turns
+  /// `true` and its `onCancel` callbacks run. A job that never looks at its
+  /// context keeps running in the background; its result is ignored.
+  ///
+  /// Futures returned by [add] and [addJob] for jobs that have not finished
+  /// yet (including the one currently running) complete with a
   /// [QueueStoppedException].
   @override
   void stop([Function? callBack]) {
     if (callBack != null) callBack();
     _currentJobUpdater?.call(null);
 
-    var node = _first;
-    while (node != null) {
-      if (!node.completer.isCompleted) {
-        node.completer.completeError(
-          QueueStoppedException('Queue was stopped before job finished'),
-        );
-      }
-      final next = node.next;
-      node.next = null;
-      node = next;
+    final nodes = <AsyncNode>[];
+    for (var node = _first; node != null; node = node.next) {
+      nodes.add(node);
     }
 
     _runId++;
@@ -127,6 +165,18 @@ class AsyncQueue extends AsyncQueueInterface {
     _size = 0;
     _map.clear();
     _previousResult = null;
+
+    for (final node in nodes) {
+      node.context?.cancel();
+    }
+    for (final node in nodes) {
+      if (!node.completer.isCompleted) {
+        node.completeError(
+          QueueStoppedException('Queue was stopped before job finished'),
+        );
+      }
+      node.next = null;
+    }
 
     _emitEvent(QueueEventType.queueStopped);
   }
@@ -153,25 +203,110 @@ class AsyncQueue extends AsyncQueueInterface {
   @override
   void clear([Function? callBack]) => stop(callBack);
 
-  /// retry
+  /// Marks the current job for another attempt.
+  ///
+  /// Only for jobs added with [addJob]; it does nothing for jobs added with
+  /// [add], which use `retries` and `retryIf` instead.
   @override
   void retry() {
-    if (_first == null) return;
+    final first = _first;
+    if (first == null || !first.isLegacy) return;
 
-    if (_first!.maxRetry == -1) {
-      _first!.state = JobState.pendingRetry;
+    if (first.maxRetry == -1) {
+      first.state = JobState.pendingRetry;
       return;
     }
 
-    if (_first!.retryCount >= _first!.maxRetry) {
-      _emitEvent(QueueEventType.retryLimitReached, _first!.label);
-      _first!.state = JobState.failed;
+    if (first.retryCount >= first.maxRetry) {
+      _emitEvent(QueueEventType.retryLimitReached, first);
+      first.state = JobState.failed;
 
       return;
     }
 
-    _first!.retryCount++;
-    _first!.state = JobState.pendingRetry;
+    first.retryCount++;
+    first.state = JobState.pendingRetry;
+  }
+
+  /// Adds [job] to the queue and returns a future with its result.
+  ///
+  /// The type of the future is inferred from [job]:
+  ///
+  /// ```dart
+  /// final User user = await q.add((ctx) => api.getUser());
+  /// ```
+  ///
+  /// [job] receives a [JobContext] with the previous job's result, its
+  /// attempt number, and a cancel signal that fires when the queue is
+  /// stopped. Use `ctx.onCancel` to cancel an HTTP request, or
+  /// `ctx.throwIfCancelled()` between the steps of a long job.
+  ///
+  /// - [label]: key for duplicate checks (see [onDuplicate]) and events.
+  ///   Jobs without a label are never duplicates.
+  /// - [priority]: higher runs first; FIFO within a priority.
+  /// - [retries]: extra attempts after the first when the job throws.
+  ///   Defaults to 0. `-1` means no limit.
+  /// - [retryDelay]: wait between attempts.
+  /// - [retryIf]: which errors are retried; all of them when `null`.
+  ///
+  /// A retry starts only after the failed attempt has ended, so a job never
+  /// runs alongside itself. There is no timeout parameter: put the timeout on
+  /// the call that does the work (dio, `package:http`, `Future.timeout`),
+  /// where it really stops it.
+  ///
+  /// The future fails with:
+  /// - the job's last error, once it is out of retries;
+  /// - [QueueStoppedException] if [stop] or [clear] is called first;
+  /// - [ClosedQueueException] if the queue is closed;
+  /// - [DuplicateJobException] if [onDuplicate] is [DuplicatePolicy.drop]
+  ///   and a job with the same label is waiting or running.
+  ///
+  /// With [DuplicatePolicy.join] it returns the existing job's future, and
+  /// throws an [ArgumentError] right away if that job's result type does not
+  /// fit `T`.
+  Future<T> add<T>(
+    FutureOr<T> Function(JobContext ctx) job, {
+    Object? label,
+    String? description,
+    int priority = 0,
+    int retries = 0,
+    Duration? retryDelay,
+    bool Function(Object error)? retryIf,
+  }) {
+    if (retries < -1) {
+      throw ArgumentError.value(
+          retries, 'retries', 'must be -1 (no limit) or 0 or more');
+    }
+
+    if (isClosed) {
+      _emitEvent(QueueEventType.violateAddWhenClosed);
+      return _failedFuture<T>(ClosedQueueException('Closed Queue'));
+    }
+
+    if (label != null && onDuplicate != DuplicatePolicy.allow) {
+      final existing = _findNode(label);
+      if (existing != null) {
+        if (onDuplicate == DuplicatePolicy.drop) {
+          return _failedFuture<T>(DuplicateJobException(
+            'A job with label "$label" is already in the queue',
+            label: label,
+          ));
+        }
+        return _join<T>(existing, label);
+      }
+    }
+
+    return _add<T>(
+      job,
+      label: label,
+      description: description,
+      priority: priority,
+      maxRetry: retries,
+      retryDelay: retryDelay,
+      retryIf: retryIf,
+      isLegacy: false,
+      trackLabel: label != null,
+    );
   }
 
   /// Add new job into the queue
@@ -186,6 +321,9 @@ class AsyncQueue extends AsyncQueueInterface {
   /// [label] must be unique, this can be use to get the [AsyncNode] that contains the related job
   /// will throw [DuplicatedLabelException] if you the label is already in the queue
   /// [description] description for the job
+  @Deprecated('Use add() instead; addJob is removed in 4.0.0. '
+      'q.addJob((prev) => f(prev)) becomes '
+      'q.add((ctx) => f(ctx.previousResult), retries: 1).')
   @override
   Future<dynamic> addJob(
     AsyncJob job, {
@@ -201,48 +339,43 @@ class AsyncQueue extends AsyncQueueInterface {
       return Future.value(null);
     }
 
-    final newNode = AsyncNode(
-      job: job,
-      maxRetry: retryTime,
-      label: label ?? DateTime.now().toIso8601String(),
-      description: description,
-      priority: priority,
-      retryDelay: retryDelay,
-      timeout: timeout,
-    );
-
     // Only labels the caller chose take part in the duplicate check. The
     // generated timestamp label of an unlabeled job can collide with another
     // one added in the same tick (millisecond clock on web), which used to
     // drop or throw for perfectly distinct jobs.
-    if (label == null) {
-      _enqueue(newNode);
-    } else if (_map.containsKey(label)) {
-      if (allowDuplicate) {
-        _updateQueueMap(label);
-        _enqueue(newNode);
-      } else {
-        if (throwIfDuplicate) {
-          throw DuplicatedLabelException(
-            "A job with this label already exists",
-          );
-        }
-        return Future.value(null);
+    if (label != null && _map.containsKey(label) && !_allowDuplicate) {
+      if (_throwIfDuplicate) {
+        throw DuplicatedLabelException(
+          "A job with this label already exists",
+        );
       }
-    } else {
-      _enqueue(newNode);
-
-      _updateQueueMap(label);
+      return Future.value(null);
     }
 
-    if (_autoRun) start();
+    // v3 behaviour, kept until 4.0: the timeout only stops waiting, the job
+    // itself keeps running.
+    final NodeJob<dynamic> legacyJob = timeout == null
+        ? (ctx) => job(ctx.previousResult)
+        : (ctx) => Future(() => job(ctx.previousResult)).timeout(timeout);
 
-    return newNode.future;
+    return _add<dynamic>(
+      legacyJob,
+      label: label ?? DateTime.now().toIso8601String(),
+      description: description,
+      priority: priority,
+      maxRetry: retryTime,
+      retryDelay: retryDelay,
+      isLegacy: true,
+      trackLabel: label != null,
+    );
   }
 
   /// Add new job in to the queue
   ///
   /// if the queue is closed, throw [ClosedQueueException]
+  @Deprecated('Use add() instead; addJobThrow is removed in 4.0.0. '
+      'On a closed queue, the future add() returns fails with '
+      'ClosedQueueException.')
   @override
   Future<dynamic> addJobThrow(
     AsyncJob job, {
@@ -256,6 +389,7 @@ class AsyncQueue extends AsyncQueueInterface {
     if (isClosed) {
       throw ClosedQueueException("Closed Queue");
     }
+    // ignore: deprecated_member_use_from_same_package
     return addJob(
       job,
       retryTime: retryTime,
@@ -265,6 +399,68 @@ class AsyncQueue extends AsyncQueueInterface {
       retryDelay: retryDelay,
       timeout: timeout,
     );
+  }
+
+  /// The path shared by [add] and [addJob].
+  Future<T> _add<T>(
+    NodeJob<T> job, {
+    required Object? label,
+    required String? description,
+    required int priority,
+    required int maxRetry,
+    required Duration? retryDelay,
+    bool Function(Object error)? retryIf,
+    required bool isLegacy,
+    required bool trackLabel,
+  }) {
+    final newNode = AsyncNode<T>(
+      job: job,
+      id: _nextJobId++,
+      label: label,
+      description: description,
+      maxRetry: maxRetry,
+      priority: priority,
+      retryDelay: retryDelay,
+      retryIf: retryIf,
+      isLegacy: isLegacy,
+    );
+
+    _enqueue(newNode);
+    if (trackLabel) _updateQueueMap(label!);
+
+    if (_autoRun) start();
+
+    return newNode.future;
+  }
+
+  Future<T> _join<T>(AsyncNode existing, Object label) {
+    final future = existing.future;
+    if (future is Future<T>) return future;
+    if (existing.isLegacy) {
+      // addJob results are untyped: check the value when it arrives.
+      final cast = future.then((value) => value as T);
+      cast.ignore();
+      return cast;
+    }
+    throw ArgumentError(
+      'Cannot join the job labeled "$label": its result is '
+      '${future.runtimeType}, not Future<$T>.',
+    );
+  }
+
+  /// The first job in the queue (waiting or running) with [label].
+  AsyncNode? _findNode(Object label) {
+    for (var node = _first; node != null; node = node.next) {
+      if (node.label == label) return node;
+    }
+    return null;
+  }
+
+  Future<T> _failedFuture<T>(Object error) {
+    final future = Future<T>.error(error);
+    // Like job futures: don't report an error nobody awaits.
+    future.ignore();
+    return future;
   }
 
   /// to start the execution of jobs in queue
@@ -329,7 +525,7 @@ class AsyncQueue extends AsyncQueueInterface {
     }
     _size++;
 
-    _emitEvent(QueueEventType.newJobAdded, node.label);
+    _emitEvent(QueueEventType.newJobAdded, node);
   }
 
   /// remove node, execute job
@@ -339,25 +535,34 @@ class AsyncQueue extends AsyncQueueInterface {
     final jobLabel = currentNode.label;
 
     _currentJobUpdater?.call(jobLabel);
-    _emitEvent(QueueEventType.beforeJob, jobLabel);
+    _emitEvent(QueueEventType.beforeJob, currentNode);
 
     Object? error;
+    StackTrace? stackTrace;
     var failed = false;
     try {
-      final result = await currentNode.run(_previousResult);
+      final result = await currentNode.run(
+        _previousResult,
+        (callbackError) => onError?.call(callbackError, jobLabel),
+      );
       // [stop] was called while the job ran: drop the stale result.
       if (!identical(_first, currentNode)) return;
       _previousResult = result;
-    } catch (e) {
+    } catch (e, s) {
       if (!identical(_first, currentNode)) return;
       failed = true;
       error = e;
+      stackTrace = s;
 
-      _emitEvent(QueueEventType.jobError, jobLabel);
+      _emitEvent(QueueEventType.jobError, currentNode);
       onError?.call(e, jobLabel);
-      // If the job already called retry() itself before throwing,
-      // don't count this failure a second time.
-      if (currentNode.state == JobState.running) retry();
+      if (currentNode.isLegacy) {
+        // If the job already called retry() itself before throwing,
+        // don't count this failure a second time.
+        if (currentNode.state == JobState.running) retry();
+      } else {
+        _retryOrFail(currentNode, e);
+      }
     }
 
     if (currentNode.state == JobState.running) {
@@ -368,9 +573,9 @@ class AsyncQueue extends AsyncQueueInterface {
         currentNode.state == JobState.failed) {
       if (!currentNode.completer.isCompleted) {
         if (failed) {
-          currentNode.completer.completeError(error!);
+          currentNode.completeError(error!, stackTrace);
         } else {
-          currentNode.completer.complete(_previousResult);
+          currentNode.complete(_previousResult);
         }
       }
       _first = currentNode.next;
@@ -378,9 +583,10 @@ class AsyncQueue extends AsyncQueueInterface {
       if (_first == null) _last = null;
       _map.remove(jobLabel);
       _size--;
-      _emitEvent(QueueEventType.afterJob, jobLabel);
+      _emitEvent(QueueEventType.afterJob, currentNode);
     } else {
-      _emitEvent(QueueEventType.retryJob, jobLabel);
+      currentNode.attempt++;
+      _emitEvent(QueueEventType.retryJob, currentNode);
       if (currentNode.retryDelay != null) {
         await Future.delayed(currentNode.retryDelay!);
       }
@@ -388,11 +594,36 @@ class AsyncQueue extends AsyncQueueInterface {
     _currentJobUpdater?.call(null);
   }
 
-  void _emitEvent(QueueEventType type, [Object? label]) {
+  /// Retry rules for jobs added with [add].
+  void _retryOrFail(AsyncNode node, Object error) {
+    final hasRetriesLeft = node.maxRetry == -1 || node.attempt < node.maxRetry;
+    if (!hasRetriesLeft) {
+      if (node.maxRetry > 0) {
+        _emitEvent(QueueEventType.retryLimitReached, node);
+      }
+      node.state = JobState.failed;
+      return;
+    }
+
+    var shouldRetry = true;
+    final retryIf = node.retryIf;
+    if (retryIf != null) {
+      try {
+        shouldRetry = retryIf(error);
+      } catch (e) {
+        onError?.call(e, node.label);
+        shouldRetry = false;
+      }
+    }
+    node.state = shouldRetry ? JobState.pendingRetry : JobState.failed;
+  }
+
+  void _emitEvent(QueueEventType type, [AsyncNode? node]) {
     _listener?.call(QueueEvent(
       currentQueueSize: _size,
       type: type,
-      jobLabel: label,
+      jobLabel: node?.label,
+      jobId: node?.id,
     ));
   }
 

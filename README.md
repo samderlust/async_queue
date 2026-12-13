@@ -6,248 +6,263 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?logo=buymeacoffee&logoColor=black)](https://www.buymeacoffee.com/samderlust)
 
-Ensure your list of async tasks executes in order, one after the other — FIFO, with priorities, retries, timeouts, and pause/resume.
+Ensure your list of async tasks executes in order, one after the other — FIFO, with priorities, retries, cancellation, and pause/resume.
 
-## What's new in v3.0.0
+## What's new in 3.1.0-dev.1 (prerelease)
 
-- **`addJob` returns a `Future`** — await individual job results directly, no more listener workarounds
-- **Automatic retry on exceptions** — jobs that throw are retried up to `retryTime` without manual `retry()` calls
-- **`onError` callback** — handle errors at the queue level: `AsyncQueue(onError: (error, label) { ... })`
-- **Priority queue** — `addJob(..., priority: 10)` to run important jobs first
-- **Pause / Resume** — `pause()` halts without losing jobs, `resume()` continues
-- **Retry with delay** — `addJob(..., retryDelay: Duration(seconds: 2))` to wait between retries
-- **Job timeout** — `addJob(..., timeout: Duration(seconds: 30))` to auto-fail slow jobs
-- **State getters** — `isRunning`, `isPaused`, `isClosed`
+- **`add<T>`**: a typed replacement for `addJob`. `await q.add((ctx) => api.getUser())` gives you a `User`, not a `dynamic`.
+- **`JobContext`**: every job gets a `ctx` with `previousResult`, `label`, `attempt`, and a cancel signal (`isCancelled`, `onCancel`, `throwIfCancelled`).
+- **Real cancellation on `stop()`**: the running job's context is cancelled, so it can abort its HTTP request or loop.
+- **`retryIf`**: retry only the errors worth retrying. Retries are opt-in (`retries: 0` by default), and a retry never overlaps the failed attempt.
+- **`onDuplicate`**: `DuplicatePolicy.allow` / `join` / `drop` for labeled jobs.
+- **Deprecated**: `addJob`, `addJobThrow`, `allowDuplicate` and `throwIfDuplicate`. They keep working exactly as in 3.0.1 until 4.0.0. See [Migrating from addJob](#migrating-from-addjob).
 
-## Features
-
-- (Normal Queue) Add multiple jobs into queue before firing
-- (Auto Queue) Firing job as soon as any job is added to the queue
-- (Both) Option to add queue listener that emits events that happen in the queue
-- Retry when a job failed with optional delay between retries
-- `addJob` returns a `Future` — await individual job results
-- Automatic retry on exceptions
-- `onError` callback for dedicated error handling
-- Priority-based job ordering
-- Pause / Resume without losing queued jobs
-- Per-job timeout
-- `isRunning` / `isPaused` / `isClosed` state getters
+> **Heads-up for CI:** the deprecations show up as infos in `dart analyze` / `flutter analyze`. `flutter analyze` fails on infos by default, so a CI that runs it will fail after upgrading until you migrate (or pass `--no-fatal-infos`).
 
 ## Installing and import the library:
 
-Like any other package, add the library to your pubspec.yaml dependencies:
+Add the library to your pubspec.yaml dependencies:
 
-```
+```yaml
 dependencies:
-    async_queue: <latest_version>
+  async_queue: ^3.1.0-dev.1
 ```
 
 Then import it wherever you want to use it:
 
-```
+```dart
 import 'package:async_queue/async_queue.dart';
 ```
 
 ## Usage
 
-### 1. Normal Queue
+### 1. Normal queue
 
-```
- final asyncQ = AsyncQueue();
-  asyncQ.addJob((_) =>
-      Future.delayed(const Duration(seconds: 1), () => print("normalQ: 1")));
-  asyncQ.addJob((_) =>
-      Future.delayed(const Duration(seconds: 4), () => print("normalQ: 2")));
-  asyncQ.addJob((_) =>
-      Future.delayed(const Duration(seconds: 2), () => print("normalQ: 3")));
-  asyncQ.addJob((_) =>
-      Future.delayed(const Duration(seconds: 1), () => print("normalQ: 4")));
+Jobs wait until you call `start()`.
 
-  await asyncQ.start();
+```dart
+final q = AsyncQueue();
+q.add((ctx) => Future.delayed(const Duration(seconds: 1), () => print("1")));
+q.add((ctx) => Future.delayed(const Duration(seconds: 4), () => print("2")));
+q.add((ctx) => Future.delayed(const Duration(seconds: 2), () => print("3")));
 
-    // normalQ: 1
-    // normalQ: 2
-    // normalQ: 3
-    // normalQ: 4
+await q.start(); // prints 1, 2, 3
 ```
 
-### 2. Auto Start Queue
+### 2. Auto-start queue
 
-```
-final autoAsyncQ = AsyncQueue.autoStart();
+Jobs start as soon as they are added; later jobs wait their turn.
 
-  autoAsyncQ.addJob((_) =>
-      Future.delayed(const Duration(seconds: 1), () => print("AutoQ: 1")));
-  await Future.delayed(const Duration(seconds: 6));
-  autoAsyncQ.addJob((_) =>
-      Future.delayed(const Duration(seconds: 0), () => print("AutoQ: 1.2")));
-  autoAsyncQ.addJob((_) =>
-      Future.delayed(const Duration(seconds: 0), () => print("AutoQ: 1.3")));
-  autoAsyncQ.addJob((_) =>
-      Future.delayed(const Duration(seconds: 4), () => print("AutoQ: 2")));
-  autoAsyncQ.addJob((_) =>
-      Future.delayed(const Duration(seconds: 3), () => print("AutoQ: 2.2")));
-  autoAsyncQ.addJob((_) =>
-      Future.delayed(const Duration(seconds: 2), () => print("AutoQ: 3")));
-  autoAsyncQ.addJob((_) =>
-      Future.delayed(const Duration(seconds: 1), () => print("AutoQ: 4")));
-
-    // AutoQ: 1
-    // AutoQ: 1.2
-    // AutoQ: 1.3
-    // AutoQ: 2
-    // AutoQ: 2.2
-    // AutoQ: 3
-    // AutoQ: 4
+```dart
+final q = AsyncQueue.autoStart();
+q.add((ctx) => Future.delayed(const Duration(seconds: 2), () => print("1")));
+q.add((ctx) => Future.delayed(const Duration(seconds: 0), () => print("2")));
+// prints 1, then 2
 ```
 
-### Add Queue Listener
+### Typed results
 
-```
-  final asyncQ = AsyncQueue();
-
-  asyncQ.addQueueListener((event) => print("$event"));
-```
-
-### Await job result (v3.0.0+)
-
-`addJob` returns a `Future` that completes with the job's return value. This works alongside `previousResult` — they serve different purposes.
+`add<T>` returns a `Future<T>`. Dart infers `T` from the job, no annotation needed.
 
 ```dart
 final q = AsyncQueue.autoStart();
 
-// Each addJob returns a Future you can await for its result
-final userFuture = q.addJob((_) async {
-  return await api.getUser();  // returns "Sam"
-});
-
-// previousResult still chains between jobs
-final postsFuture = q.addJob((previousResult) async {
-  return await api.getPostsFor(previousResult);
-});
-
-final user = await userFuture;     // "Sam"
-final posts = await postsFuture;   // [Post, Post, ...]
+final User user = await q.add((ctx) => api.getUser());
+final count = await q.add((ctx) async => 42); // int
 ```
 
-If the queue is stopped (`stop()` / `clear()`) before a job finishes, its future completes with a `QueueStoppedException` (v3.0.1+):
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `label` | none | Key for duplicate checks and events. Unlabeled jobs are never duplicates. |
+| `priority` | `0` | Higher runs first; FIFO within a priority. |
+| `retries` | `0` | Extra attempts after the first when the job throws; `-1` = no limit. |
+| `retryDelay` | none | Wait between attempts. |
+| `retryIf` | retry all | Which errors are retried. |
+| `description` | none | Free text for your own use. |
+
+### The job context
+
+Each attempt gets a fresh `JobContext`:
 
 ```dart
+q.add((ctx) {
+  ctx.previousResult; // result of the job that ran before this one
+  ctx.label;          // the label you passed, or null
+  ctx.attempt;        // 0 = first run, 1 = first retry, ...
+  ctx.isCancelled;    // true once stop() is called
+  ctx.onCancel(() {}); // runs when the queue is stopped
+  ctx.throwIfCancelled(); // throws JobCancelledException
+  return ...;
+});
+```
+
+`previousResult` follows run order: with priorities it is the result of whichever job ran last. Awaiting each job's own future is usually clearer.
+
+### Cancelling with stop()
+
+`stop()` (and `clear()`) removes every job. Futures of jobs that did not finish, including the running one, fail with `QueueStoppedException`. The running job's context is cancelled, so the job can stop its own work:
+
+```dart
+// A network call: stop() cancels the request
+final posts = q.add((ctx) {
+  final token = CancelToken();
+  ctx.onCancel(() => token.cancel());
+  return dio.get('/posts', cancelToken: token);
+});
+
+// A long loop: stop between steps
+q.add((ctx) async {
+  for (final file in files) {
+    ctx.throwIfCancelled();
+    await upload(file);
+  }
+});
+
+q.stop();
 try {
-  final result = await q.addJob((_) => fetchData());
+  await posts;
 } on QueueStoppedException {
-  // queue was stopped before this job finished
+  // stopped before it finished
 }
 ```
 
-### Automatic retry on exceptions (v3.0.0+)
+Dart can't kill a running `Future`: a job that never looks at `ctx` keeps running in the background after `stop()`. Its result is ignored.
 
-Jobs that throw are automatically retried up to `retryTime` times. You no longer need to catch errors and call `retry()` manually (though you still can for custom logic).
+### Retries
 
-```dart
-q.addJob((_) async {
-  // if this throws, it will be retried automatically
-  return await api.fetchData();
-}, retryTime: 3);
-```
-
-### onError callback (v3.0.0+)
-
-Handle errors at the queue level without parsing events:
+Retrying is opt-in. A retry starts only after the failed attempt has ended, so a job never runs alongside itself.
 
 ```dart
-final q = AsyncQueue(
-  onError: (error, jobLabel) {
-    print('Job $jobLabel failed: $error');
-  },
+final data = await q.add(
+  (ctx) => api.fetchData(),
+  retries: 3,
+  retryDelay: const Duration(seconds: 2),
+  retryIf: (e) => e is SocketException, // don't retry a 401
 );
 ```
 
-### Priority (v3.0.0+)
+When the retries run out, the future fails with the job's last error.
 
-Higher priority jobs execute before lower priority ones. Default is 0. Same-priority jobs maintain FIFO order.
+### Timeouts
 
-```dart
-q.addJob((_) => lowPriorityTask(), priority: 1);
-q.addJob((_) => highPriorityTask(), priority: 10);  // runs first
-```
-
-### Pause / Resume (v3.0.0+)
-
-Unlike `stop()` which destroys the queue, `pause()` preserves all queued jobs:
+`add` has no `timeout` parameter, on purpose. A queue-level timeout can't stop the job, it can only stop waiting for it, so the next job (or a retry) would run while the old one still works. Put the timeout on the call that does the work, where it really cancels:
 
 ```dart
-q.pause();   // current job finishes, no new jobs start
-q.resume();  // picks up where it left off
+q.add((ctx) => dio.get('/report',
+    options: Options(receiveTimeout: const Duration(seconds: 5))));
+
+// or, for anything else
+q.add((ctx) => work().timeout(const Duration(seconds: 5)));
 ```
 
-### Retry with delay (v3.0.0+)
+### Duplicate labels
 
-Add a delay between retry attempts:
+`onDuplicate` decides what `add` does when a job with the same label is waiting or running:
+
+| Policy | Second `add` with the same label |
+| --- | --- |
+| `DuplicatePolicy.allow` (default) | Queued as a separate job |
+| `DuplicatePolicy.join` | Returns the existing job's future; no new job. Throws `ArgumentError` if the result types don't match |
+| `DuplicatePolicy.drop` | Its future fails with `DuplicateJobException` |
 
 ```dart
-q.addJob((_) => callApi(), retryTime: 3, retryDelay: Duration(seconds: 2));
+final q = AsyncQueue.autoStart(onDuplicate: DuplicatePolicy.join);
+final a = q.add((ctx) => api.getUser(), label: 'user');
+final b = q.add((ctx) => api.getUser(), label: 'user'); // same future as a
 ```
 
-### Job timeout (v3.0.0+)
+### Closed queue
 
-Auto-fail a job if it exceeds a duration. Timed-out jobs trigger auto-retry like any other exception:
+After `close()`, the future of a new `add` fails with `ClosedQueueException`.
+
+### onError callback
+
+Handle errors at the queue level. It is called on every failed attempt, and for errors thrown by `onCancel` callbacks.
 
 ```dart
-q.addJob((_) => slowTask(), timeout: Duration(seconds: 30));
+final q = AsyncQueue(
+  onError: (error, jobLabel) => print('Job $jobLabel failed: $error'),
+);
 ```
 
-> **Note:** Dart can't cancel a running `Future`. A timed-out job keeps running in the background, and if it is retried, the retry starts while the old attempt may still be running. Make jobs with a timeout safe to run more than once, or use your own cancel token.
+### Priority
 
-### Tell queue to retry a job
-
-```
-    q.addJob(() async {
-      try {
-        //do something
-      } catch (e) {
-        q.retry();
-      }
-    },
-    //default is 1
-     retryTime: 3,
-    );
+```dart
+q.add((ctx) => lowPriorityTask(), priority: 1);
+q.add((ctx) => highPriorityTask(), priority: 10); // runs first
 ```
 
-### Flutter use cases:
+### Pause / Resume
 
-This package would be useful if you have multiple widgets in a screen or even in multiple screens that need to do some async requests that are related to each other.
+Unlike `stop()`, `pause()` keeps all queued jobs:
 
-For examples:
+```dart
+q.pause();  // current job finishes, no new jobs start
+q.resume(); // picks up where it left off
+```
+
+### Queue listener
+
+```dart
+q.addQueueListener((event) => print(event));
+```
+
+Each job event carries `jobLabel` (when you gave one) and `jobId`, an internal id every job has.
+
+## Migrating from addJob
+
+`addJob` keeps working exactly as in 3.0.1 and is removed in 4.0.0. Migrating a job is one line:
+
+```dart
+// before
+q.addJob((prev) => fetch(prev));
+// after (same behaviour, v3's retry default kept)
+q.add((ctx) => fetch(ctx.previousResult), retries: 1);
+```
+
+| v3 code | 3.1 code | Same behaviour? |
+| --- | --- | --- |
+| `q.addJob((prev) => f(prev))` | `q.add((ctx) => f(ctx.previousResult), retries: 1)` | Yes |
+| `q.addJob((_) => f())` | `q.add((ctx) => f(), retries: 1)` | Yes |
+| `q.addJob(myJob)` | `q.add((ctx) => myJob(ctx.previousResult), retries: 1)` | Yes |
+| `retryTime: n` | `retries: n` | Yes |
+| `timeout: d` | `q.add((ctx) => Future(() => f(ctx.previousResult)).timeout(d))` | Yes, now visible at the call |
+| `addJobThrow(...)` | `add(...)` | No: a closed queue gives a failed future, not a synchronous throw |
+| `q.retry()` inside a job | `throw` an error, plus `retryIf` | No: `retry()` has no effect on `add` jobs |
+| `AsyncQueue(allowDuplicate: false)` | `AsyncQueue(onDuplicate: DuplicatePolicy.drop)` | No: the duplicate's future fails instead of returning `null` |
+
+Notes:
+- Jobs added with `add` and `addJob` share one queue, one order and one `previousResult` chain, so you can migrate one call at a time.
+- `allowDuplicate` / `throwIfDuplicate` only apply to `addJob`; `onDuplicate` only applies to `add`.
+- A codemod, `async_queue_migrate`, that rewrites these calls for you is planned for 3.1.0.
+
+## Flutter use cases
+
+This package is useful when several widgets, on one screen or across screens, make async requests that depend on each other. For example:
 
 - To make one request from a widget wait for another request from another widget to finish.
 - To avoid multiple requests from the front end hitting the backend in a short time, which would confuse the backend.
 
-Code example:
+```dart
+final aQ = AsyncQueue.autoStart();
 
-```
- @override
-  Widget build(BuildContext context) {
-    final aQ = AsyncQueue.autoStart();
-    return Scaffold(
-      body: Column(
-        children: [
-          TextButton(
-            onPressed: () async {aQ.addJob((_) => Future.delayed(const Duration(seconds: 2), () => print("job1 ")));},
-            child: const Text('job1'),
-          ),
-          TextButton(
-            onPressed: () async {aQ.addJob((_) => Future.delayed(const Duration(seconds: 4), () => print("jobs2")));},
-            child: const Text('job2'),
-          ),
-          TextButton(
-            onPressed: () async {aQ.addJob((_) => Future.delayed(const Duration(seconds: 1), () => print("job3")));},
-            child: const Text('job3'),
-          ),
-        ],
-      ),
-    );
-  }
+@override
+Widget build(BuildContext context) {
+  return Scaffold(
+    body: Column(
+      children: [
+        TextButton(
+          onPressed: () => aQ.add((ctx) => saveDraft()),
+          child: const Text('Save'),
+        ),
+        TextButton(
+          onPressed: () => aQ.add((ctx) => publish()), // waits for Save
+          child: const Text('Publish'),
+        ),
+      ],
+    ),
+  );
+}
 ```
 
 ## Appreciate Your Feedbacks and Contributes

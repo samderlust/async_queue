@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'typedef.dart';
+import 'job_context.dart';
 
 /// states of a job
 enum JobState {
@@ -20,49 +20,92 @@ enum JobState {
   pendingRetry,
 }
 
+/// The function a node runs for each attempt.
+typedef NodeJob<T> = FutureOr<T> Function(JobContext ctx);
+
 ///AsyncNode
 ///
 ///single node in the queue that contain an async job
-class AsyncNode {
-  final AsyncJob _job;
+class AsyncNode<T> {
+  final NodeJob<T> _job;
+
+  /// Internal id, unique within a queue.
+  final int id;
+
+  /// Retry limit. For `addJob` jobs this is v3's `retryTime`, counted by
+  /// `retry()`; for `add` jobs it is `retries`. `-1` means no limit.
   final int maxRetry;
-  final Object label;
+  final Object? label;
   final String? description;
   final int priority;
   final Duration? retryDelay;
-  final Duration? timeout;
-  final Completer<dynamic> completer = Completer<dynamic>();
+
+  /// `true` for jobs added with the deprecated `addJob`, which keep v3's
+  /// retry rules (`retry()`, retry on every error).
+  final bool isLegacy;
+
+  /// Only for `add` jobs: which errors are retried. `null` retries all.
+  final bool Function(Object error)? retryIf;
+  final Completer<T> completer = Completer<T>();
 
   AsyncNode? next;
+
+  /// Retries counted by `retry()` (legacy jobs only).
   int retryCount = 0;
+
+  /// 0 for the first run, incremented before each retry.
+  int attempt = 0;
   JobState state = JobState.pending;
 
+  /// The context of the attempt that is running, if any.
+  JobContextImpl? context;
+
   /// A future that completes when this job finishes with its result.
-  Future<dynamic> get future => completer.future;
+  Future<T> get future => completer.future;
 
   AsyncNode({
-    required AsyncJob job,
+    required NodeJob<T> job,
+    required this.id,
     required this.label,
+    required this.isLegacy,
     this.description,
     this.maxRetry = 1,
     this.priority = 0,
     this.retryDelay,
-    this.timeout,
+    this.retryIf,
   }) : _job = job {
     // Prevent unhandled error if the future is never awaited
     completer.future.ignore();
   }
 
-  dynamic run(PreviousResult previousResult) async {
+  /// Runs one attempt with a fresh [JobContext].
+  Future<T> run(
+    Object? previousResult,
+    void Function(Object error) onCancelCallbackError,
+  ) async {
     state = JobState.running;
-    if (timeout != null) {
-      return await Future(() => _job(previousResult)).timeout(timeout!);
+    final ctx = JobContextImpl(
+      previousResult: previousResult,
+      label: label,
+      attempt: attempt,
+      onCallbackError: onCancelCallbackError,
+    );
+    context = ctx;
+    try {
+      return await _job(ctx);
+    } finally {
+      ctx.end();
+      if (identical(context, ctx)) context = null;
     }
-    return await _job(previousResult);
   }
+
+  void complete(Object? value) => completer.complete(value as T);
+
+  void completeError(Object error, [StackTrace? stackTrace]) =>
+      completer.completeError(error, stackTrace);
 
   @override
   String toString() {
-    return 'AsyncNode(maxRetry: $maxRetry, label: $label, description: $description, priority: $priority, retryCount: $retryCount)';
+    return 'AsyncNode(id: $id, maxRetry: $maxRetry, label: $label, description: $description, priority: $priority, attempt: $attempt)';
   }
 }

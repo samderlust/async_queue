@@ -34,3 +34,27 @@ class QueueStoppedException implements Exception {
   @override
   String toString() => 'QueueStoppedException: $message';
 }
+
+/// Thrown by `JobContext.throwIfCancelled` once the queue was stopped while
+/// the job was running.
+class JobCancelledException implements Exception {
+  final String message;
+  JobCancelledException(this.message);
+
+  @override
+  String toString() => 'JobCancelledException: $message';
+}
+
+/// Completes the future returned by `AsyncQueue.add` when the queue uses
+/// `DuplicatePolicy.drop` and a job with the same label is already queued.
+class DuplicateJobException implements Exception {
+  final String message;
+
+  /// The label that was already in the queue.
+  final Object? label;
+
+  DuplicateJobException(this.message, {this.label});
+
+  @override
+  String toString() => 'DuplicateJobException: $message';
+}
