@@ -96,6 +96,8 @@ final User user = await q.add((ctx) => api.getUser());
 final count = await q.add((ctx) async => 42); // int
 ```
 
+`add<User>(...)` also works. Write the type when the job returns `dynamic` (for example `jsonDecode`), when its branches return different types, or when you want a wider type than the job's.
+
 | Parameter | Default | Meaning |
 | --- | --- | --- |
 | `label` | none | Key for duplicate checks and events. Unlabeled jobs are never duplicates. |
