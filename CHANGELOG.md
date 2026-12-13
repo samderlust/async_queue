@@ -24,6 +24,11 @@ This is a prerelease. Pub does not give it to apps on `^3.0.0` unless they ask f
 - `addJob` is now a thin wrapper over the same internal path as `add`, so both share one queue, one order and one `previousResult` chain. Its behaviour is unchanged, including the timestamp label for unlabeled jobs.
 - `retry()` only affects jobs added with `addJob`. Jobs added with `add` use `retries` and `retryIf`.
 - Unlabeled `add` jobs have `jobLabel == null` in events and in `currentJobUpdate`; use `jobId` to tell them apart.
+- Errors thrown by `onCancel` callbacks or by `retryIf` have no job future to fail. They go to `onError`, or to the current zone's uncaught error handler when there is no `onError` (or it throws).
+
+### Bug Fixes
+- `stop()` during a job's `retryDelay` no longer lets the old delay call `currentJobUpdate(null)` while a newer job runs (also in 3.0.1).
+- a label shared by several queued jobs stays taken until the last of them finishes, so `addJob`'s duplicate check keeps seeing it.
 - The Dart and Flutter examples use `add`. The Flutter example also checks `ctx.isCancelled`, so CLEAR no longer shows results of stopped jobs.
 
 ## 3.0.1

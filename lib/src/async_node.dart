@@ -81,7 +81,7 @@ class AsyncNode<T> {
   /// Runs one attempt with a fresh [JobContext].
   Future<T> run(
     Object? previousResult,
-    void Function(Object error) onCancelCallbackError,
+    void Function(Object error, StackTrace stackTrace) onCancelCallbackError,
   ) async {
     state = JobState.running;
     final ctx = JobContextImpl(

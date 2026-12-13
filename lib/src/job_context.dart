@@ -26,7 +26,8 @@ abstract class JobContext {
   ///
   /// If the attempt is already cancelled, [callback] runs right away.
   /// Callbacks are dropped when the attempt ends. If a callback throws, the
-  /// error goes to the queue's `onError` and the other callbacks still run.
+  /// other callbacks still run, and the error goes to the queue's `onError`,
+  /// or to the current zone's uncaught error handler without one.
   void onCancel(void Function() callback);
 
   /// Throws a [JobCancelledException] if [isCancelled] is `true`.
@@ -41,7 +42,7 @@ class JobContextImpl implements JobContext {
     required this.previousResult,
     required this.label,
     required this.attempt,
-    required void Function(Object error) onCallbackError,
+    required void Function(Object error, StackTrace stackTrace) onCallbackError,
   }) : _onCallbackError = onCallbackError;
 
   @override
@@ -53,7 +54,7 @@ class JobContextImpl implements JobContext {
   @override
   final int attempt;
 
-  final void Function(Object error) _onCallbackError;
+  final void Function(Object error, StackTrace stackTrace) _onCallbackError;
 
   List<void Function()>? _callbacks = [];
   bool _isCancelled = false;
@@ -97,8 +98,8 @@ class JobContextImpl implements JobContext {
   void _runCallback(void Function() callback) {
     try {
       callback();
-    } catch (e) {
-      _onCallbackError(e);
+    } catch (e, s) {
+      _onCallbackError(e, s);
     }
   }
 }

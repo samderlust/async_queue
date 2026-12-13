@@ -64,7 +64,9 @@ class AsyncQueue extends AsyncQueueInterface {
   /// Called when a job throws an exception.
   /// Receives the error and the job's label.
   ///
-  /// Also receives errors thrown by `JobContext.onCancel` callbacks.
+  /// Also receives errors thrown by `JobContext.onCancel` callbacks and by
+  /// `retryIf`. Those have no job future to fail, so without [onError] (or
+  /// if it throws) they go to the current zone's uncaught error handler.
   final QueueErrorHandler? onError;
 
   /// initialize normal queue
@@ -167,15 +169,17 @@ class AsyncQueue extends AsyncQueueInterface {
     _previousResult = null;
 
     for (final node in nodes) {
-      node.context?.cancel();
-    }
-    for (final node in nodes) {
       if (!node.completer.isCompleted) {
         node.completeError(
           QueueStoppedException('Queue was stopped before job finished'),
         );
       }
       node.next = null;
+    }
+    // User callbacks run last, once the queue's own state is settled.
+    // Their errors go through [_reportError], which never throws.
+    for (final node in nodes) {
+      node.context?.cancel();
     }
 
     _emitEvent(QueueEventType.queueStopped);
@@ -543,7 +547,8 @@ class AsyncQueue extends AsyncQueueInterface {
     try {
       final result = await currentNode.run(
         _previousResult,
-        (callbackError) => onError?.call(callbackError, jobLabel),
+        (callbackError, callbackStack) =>
+            _reportError(callbackError, callbackStack, jobLabel),
       );
       // [stop] was called while the job ran: drop the stale result.
       if (!identical(_first, currentNode)) return;
@@ -581,7 +586,7 @@ class AsyncQueue extends AsyncQueueInterface {
       _first = currentNode.next;
       currentNode.next = null;
       if (_first == null) _last = null;
-      _map.remove(jobLabel);
+      if (jobLabel != null) _releaseLabel(jobLabel);
       _size--;
       _emitEvent(QueueEventType.afterJob, currentNode);
     } else {
@@ -589,6 +594,8 @@ class AsyncQueue extends AsyncQueueInterface {
       _emitEvent(QueueEventType.retryJob, currentNode);
       if (currentNode.retryDelay != null) {
         await Future.delayed(currentNode.retryDelay!);
+        // [stop] was called during the delay: a newer run owns the queue.
+        if (!identical(_first, currentNode)) return;
       }
     }
     _currentJobUpdater?.call(null);
@@ -610,8 +617,8 @@ class AsyncQueue extends AsyncQueueInterface {
     if (retryIf != null) {
       try {
         shouldRetry = retryIf(error);
-      } catch (e) {
-        onError?.call(e, node.label);
+      } catch (e, s) {
+        _reportError(e, s, node.label);
         shouldRetry = false;
       }
     }
@@ -629,5 +636,36 @@ class AsyncQueue extends AsyncQueueInterface {
 
   void _updateQueueMap(Object jobLabel) {
     _map.update(jobLabel, (value) => value + 1, ifAbsent: () => 1);
+  }
+
+  /// One job with [jobLabel] left the queue. The label stays taken while
+  /// other jobs with it are still queued.
+  void _releaseLabel(Object jobLabel) {
+    final count = _map[jobLabel];
+    if (count == null) return;
+    if (count <= 1) {
+      _map.remove(jobLabel);
+    } else {
+      _map[jobLabel] = count - 1;
+    }
+  }
+
+  /// Reports an error that has no job future to fail: one thrown by an
+  /// `onCancel` callback or by `retryIf`.
+  ///
+  /// It goes to [onError] when set, and to the current zone's uncaught
+  /// error handler otherwise, or when [onError] itself throws, so it is
+  /// never dropped silently and never escapes into queue internals.
+  void _reportError(Object error, StackTrace stackTrace, Object? label) {
+    final handler = onError;
+    if (handler == null) {
+      Zone.current.handleUncaughtError(error, stackTrace);
+      return;
+    }
+    try {
+      handler(error, label);
+    } catch (e, s) {
+      Zone.current.handleUncaughtError(e, s);
+    }
   }
 }

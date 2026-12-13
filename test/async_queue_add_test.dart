@@ -417,7 +417,6 @@ void main() {
     });
 
     test('addJob duplicate check sees labels added with add', () async {
-      // ignore: deprecated_member_use_from_same_package
       final q = AsyncQueue(allowDuplicate: false);
       q.add((ctx) => 1, label: 'x');
       expect(await q.addJob((_) => 2, label: 'x'), isNull);
@@ -458,6 +457,127 @@ void main() {
     test('toString includes type and message', () {
       expect(JobCancelledException('c').toString(), 'JobCancelledException: c');
       expect(DuplicateJobException('d').toString(), 'DuplicateJobException: d');
+    });
+  });
+
+  group('review fixes', () {
+    test('a stale retry delay does not clear the new job in currentJobUpdate',
+        () async {
+      final q = AsyncQueue.autoStart();
+      Object? current;
+      q.currentJobUpdate((label) => current = label);
+
+      q.add<void>((ctx) => throw StateError('fail'),
+          label: 'old',
+          retries: 1,
+          retryDelay: const Duration(milliseconds: 50));
+      await _tick(10); // 'old' failed and is waiting out its retry delay
+      q.stop();
+
+      final newJob = q.add((ctx) => _tick(100), label: 'new');
+      await _tick(70); // the stale delay ended while 'new' runs
+      expect(current, 'new');
+      await newJob;
+    });
+
+    test('stop() fails pending futures even if onError throws', () async {
+      final uncaught = <Object>[];
+      await runZonedGuarded(() async {
+        final events = <QueueEventType>[];
+        final q = AsyncQueue.autoStart(
+          onError: (e, _) => throw StateError('onError broke'),
+        )..addQueueListener((e) => events.add(e.type));
+        final running = q.add((ctx) async {
+          ctx.onCancel(() => throw StateError('callback broke'));
+          await _tick(50);
+        });
+        final waiting = q.add((ctx) => 'never');
+        await _tick();
+        q.stop();
+
+        await expectLater(running, throwsA(isA<QueueStoppedException>()));
+        await expectLater(waiting, throwsA(isA<QueueStoppedException>()));
+        expect(events, contains(QueueEventType.queueStopped));
+      }, (error, _) => uncaught.add(error));
+      expect(uncaught, [
+        isA<StateError>().having((e) => e.message, 'message', 'onError broke')
+      ]);
+    });
+
+    test('a label stays taken while another job with it is queued', () async {
+      final q = AsyncQueue(allowDuplicate: false);
+      q.add((ctx) => 1, label: 'x');
+      q.add((ctx) => _tick(50), label: 'x'); // DuplicatePolicy.allow
+      q.start();
+      await _tick(10); // the first 'x' finished, the second is running
+
+      expect(await q.addJob((_) => 3, label: 'x'), isNull);
+      expect(q.size, 1);
+    });
+
+    test('without onError, onCancel callback errors reach the zone', () async {
+      final uncaught = <Object>[];
+      await runZonedGuarded(() async {
+        final q = AsyncQueue.autoStart();
+        q.add((ctx) async {
+          ctx.onCancel(() => throw StateError('callback broke'));
+          await _tick(30);
+        });
+        await _tick();
+        q.stop();
+        await _tick(40);
+      }, (error, _) => uncaught.add(error));
+      expect(uncaught, [isA<StateError>()]);
+    });
+
+    test('a throwing retryIf goes to onError and fails the job', () async {
+      final errors = <Object>[];
+      final q = AsyncQueue.autoStart(onError: (e, _) => errors.add(e));
+      var runs = 0;
+      final f = q.add<int>((ctx) {
+        runs++;
+        throw const FormatException('job');
+      }, retries: 3, retryIf: (e) => throw StateError('retryIf broke'));
+
+      await expectLater(f, throwsA(isA<FormatException>()));
+      expect(runs, 1);
+      expect(errors, [isA<FormatException>(), isA<StateError>()]);
+    });
+
+    test('without onError, a throwing retryIf reaches the zone', () async {
+      final uncaught = <Object>[];
+      await runZonedGuarded(() async {
+        final q = AsyncQueue.autoStart();
+        final f = q.add<int>((ctx) => throw const FormatException('job'),
+            retries: 1, retryIf: (e) => throw StateError('retryIf broke'));
+        await expectLater(f, throwsA(isA<FormatException>()));
+      }, (error, _) => uncaught.add(error));
+      expect(uncaught, [isA<StateError>()]);
+    });
+
+    test('join onto an addJob job returns its result', () async {
+      final q = AsyncQueue(onDuplicate: DuplicatePolicy.join);
+      var runs = 0;
+      final legacy = q.addJob((_) {
+        runs++;
+        return 'from addJob';
+      }, label: 'x');
+      final joined = q.add((ctx) => 'not run', label: 'x');
+      expect(joined, isA<Future<String>>());
+      await q.start();
+
+      expect(await joined, 'from addJob');
+      expect(await legacy, 'from addJob');
+      expect(runs, 1);
+    });
+
+    test('join onto an addJob job with another type fails on arrival',
+        () async {
+      final q = AsyncQueue(onDuplicate: DuplicatePolicy.join);
+      q.addJob((_) => 'a string', label: 'x');
+      final joined = q.add((ctx) => 1, label: 'x'); // Future<int>
+      await q.start();
+      await expectLater(joined, throwsA(isA<TypeError>()));
     });
   });
 }
