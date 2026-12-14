@@ -8,15 +8,22 @@ class QueueEvent {
   final QueueEventType type;
   final Object? jobLabel;
 
+  /// Internal id of the job this event is about, unique within its queue.
+  ///
+  /// Unlike [jobLabel], every job has one, labeled or not. `null` for
+  /// queue-level events.
+  final int? jobId;
+
   QueueEvent({
     required this.currentQueueSize,
     required this.type,
     this.jobLabel,
+    this.jobId,
   });
 
   @override
   String toString() =>
-      'QueueEvent [currentQueueSize: $currentQueueSize, type: $type, jobLabel: $jobLabel, at: $time]';
+      'QueueEvent [currentQueueSize: $currentQueueSize, type: $type, jobLabel: $jobLabel, jobId: $jobId, at: $time]';
 }
 
 /// types of Queue Event

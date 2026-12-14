@@ -10,4 +10,6 @@ export 'src/async_queue_base.dart';
 export 'src/typedef.dart';
 export 'src/queue_event.dart';
 export 'src/exceptions.dart';
-export 'src/async_node.dart' hide AsyncNode;
+export 'src/async_node.dart' hide AsyncNode, NodeJob;
+export 'src/duplicate_policy.dart';
+export 'src/job_context.dart' show JobContext;

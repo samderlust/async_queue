@@ -1,12 +1,11 @@
-import 'package:async_queue/async_queue.dart';
 import 'package:flutter/material.dart';
 
-enum JobLabel {
-  job1,
-  job2,
-  job3,
-  job4,
-}
+import 'demos/basics_page.dart';
+import 'demos/duplicates_page.dart';
+import 'demos/priority_pause_page.dart';
+import 'demos/retry_page.dart';
+import 'demos/typed_results_page.dart';
+import 'demos/upload_manager_page.dart';
 
 void main() {
   runApp(const MyApp());
@@ -18,162 +17,66 @@ class MyApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Flutter Demo',
+      title: 'async_queue demos',
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: Colors.deepPurple),
         useMaterial3: true,
       ),
-      home: const MyHomePage(title: 'Flutter Demo Home Page'),
+      home: const HomePage(),
     );
   }
 }
 
-class MyHomePage extends StatefulWidget {
-  const MyHomePage({super.key, required this.title});
-
+class _Demo {
+  const _Demo(this.title, this.subtitle, this.icon, this.page);
   final String title;
-
-  @override
-  State<MyHomePage> createState() => _MyHomePageState();
+  final String subtitle;
+  final IconData icon;
+  final Widget Function() page;
 }
 
-class _MyHomePageState extends State<MyHomePage> {
-  final List<String> _jobsList = [];
-  final List<String> _clickList = [];
-  final aQ = AsyncQueue.autoStart(
-      // allowDuplicate: false,
-      );
-  String _label = '';
+final _demos = [
+  _Demo('Basics', 'FIFO order, labels, stop() cancels the waiting job',
+      Icons.format_list_numbered, () => const BasicsPage()),
+  _Demo('Typed results', 'add<T> futures and ctx.previousResult chaining',
+      Icons.data_object, () => const TypedResultsPage()),
+  _Demo('Retries', 'retries, retryIf, retryDelay and ctx.attempt', Icons.replay,
+      () => const RetryPage()),
+  _Demo('Priority & pause', 'priority, pause(), resume(), stop()',
+      Icons.low_priority, () => const PriorityPausePage()),
+  _Demo('Duplicate labels', 'onDuplicate: allow, join or drop',
+      Icons.content_copy, () => const DuplicatesPage()),
+  _Demo(
+      'Album upload (use case)',
+      'Resumable chunked uploads, flaky network, offline mode, '
+          'cancel, priority and a final publish step',
+      Icons.cloud_upload,
+      () => const UploadManagerPage()),
+];
 
-  JobLabel? _currentJobLabel;
-
-  @override
-  void initState() {
-    super.initState();
-    aQ.addQueueListener(
-      (event) =>
-          setState(() => _label = "running ${event.jobLabel} - ${event.type}"),
-    );
-    aQ.currentJobUpdate(
-        (jobLabel) => setState(() => _currentJobLabel = jobLabel as JobLabel?));
-  }
+class HomePage extends StatelessWidget {
+  const HomePage({super.key});
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
+        title: const Text('async_queue demos'),
         backgroundColor: Theme.of(context).colorScheme.inversePrimary,
-        title: Text(widget.title),
       ),
-      body: Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: <Widget>[
-            Text(_currentJobLabel.toString()),
-            Text(_label),
-            const Divider(height: 20),
-            Wrap(
-              // mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text(
-                  "Button click: ",
-                  style: TextStyle(fontWeight: FontWeight.bold),
-                ),
-                ..._clickList
-                    .map((e) => Padding(
-                        padding: const EdgeInsets.only(right: 10),
-                        child: Text(e)))
-                    .toList()
-              ],
+      body: ListView(
+        children: [
+          for (final demo in _demos)
+            ListTile(
+              leading: Icon(demo.icon),
+              title: Text(demo.title),
+              subtitle: Text(demo.subtitle),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => demo.page()),
+              ),
             ),
-            const Divider(height: 20),
-            Wrap(
-              // mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text(
-                  "Job Results: ",
-                  style: TextStyle(fontWeight: FontWeight.bold),
-                ),
-                ..._jobsList
-                    .map((e) => Padding(
-                        padding: const EdgeInsets.only(right: 10),
-                        child: Text(e)))
-                    .toList()
-              ],
-            ),
-            const SizedBox(height: 20),
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                ElevatedButton(
-                  onPressed: () {
-                    setState(() => _clickList.add("button 1"));
-                    aQ.addJob(
-                      label: JobLabel.job1,
-                      (_) => Future.delayed(const Duration(milliseconds: 1000),
-                          () => setState(() => _jobsList.add("Job 1"))),
-                    );
-                  },
-                  child: _currentJobLabel == JobLabel.job1
-                      ? const CircularProgressIndicator()
-                      : const Text("Job 1"),
-                ),
-                const SizedBox(width: 10),
-                ElevatedButton(
-                  onPressed: () {
-                    setState(() => _clickList.add("button 2"));
-                    aQ.addJob(
-                      label: JobLabel.job2,
-                      (_) => Future.delayed(const Duration(milliseconds: 4000),
-                          () => setState(() => _jobsList.add("Job 2"))),
-                    );
-                  },
-                  child: _currentJobLabel == JobLabel.job2
-                      ? const CircularProgressIndicator()
-                      : const Text("Job 2"),
-                ),
-                const SizedBox(width: 10),
-                ElevatedButton(
-                  onPressed: () {
-                    setState(() => _clickList.add("button 3"));
-                    aQ.addJob(
-                      label: JobLabel.job3,
-                      (_) => Future.delayed(const Duration(milliseconds: 2000),
-                          () => setState(() => _jobsList.add("Job 3"))),
-                    );
-                  },
-                  child: _currentJobLabel == JobLabel.job3
-                      ? const CircularProgressIndicator()
-                      : const Text("Job 3"),
-                ),
-                const SizedBox(width: 10),
-                ElevatedButton(
-                  onPressed: () {
-                    setState(() => _clickList.add("button 4"));
-                    aQ.addJob(
-                      label: JobLabel.job4,
-                      (_) => Future.delayed(const Duration(milliseconds: 1000),
-                          () => setState(() => _jobsList.add("Job 4"))),
-                    );
-                  },
-                  child: _currentJobLabel == JobLabel.job4
-                      ? const CircularProgressIndicator()
-                      : const Text("Job 4"),
-                ),
-              ],
-            ),
-            const SizedBox(height: 20),
-            ElevatedButton(
-                onPressed: () {
-                  aQ.stop();
-                  setState(() {
-                    _clickList.clear();
-                    _jobsList.clear();
-                  });
-                },
-                child: const Text("CLEAR")),
-          ],
-        ),
+        ],
       ),
     );
   }

@@ -1,3 +1,36 @@
+## 3.1.0-dev.1
+
+> **Upgrading may fail your CI.** This release deprecates `addJob`, `addJobThrow`, `allowDuplicate` and `throwIfDuplicate`. Every use now shows a `deprecated_member_use` info. `flutter analyze` treats infos as errors by default, so a CI step that runs it will fail until you migrate those calls (see "Migrating from addJob" in the README) or run `flutter analyze --no-fatal-infos`. Nothing else breaks: the deprecated APIs behave exactly as in 3.0.1 until 4.0.0 removes them. A codemod, `async_queue_migrate`, is planned for 3.1.0.
+
+This is a prerelease. Pub does not give it to apps on `^3.0.0` unless they ask for it, and its API may still change before 3.1.0.
+
+### New Features
+- **`add<T>`**: `Future<T> add<T>(FutureOr<T> Function(JobContext ctx) job, {label, description, priority, retries, retryDelay, retryIf})`. The result type is inferred from the job, so `await q.add((ctx) => api.getUser())` is a `User`.
+- **`JobContext`**: each attempt gets a fresh context with `previousResult`, `label`, `attempt` (0 = first run), `isCancelled`, `onCancel(callback)` and `throwIfCancelled()`.
+- **Cancellation on `stop()`**: `stop()` / `clear()` now also cancel the running job's context. `isCancelled` turns `true` and `onCancel` callbacks run once, so a job can cancel its HTTP request or leave its loop. Futures of unfinished jobs still fail with `QueueStoppedException`. Errors thrown by `onCancel` callbacks go to `onError`.
+- **Retries for `add`**: opt-in (`retries: 0` by default; `-1` = no limit), with `retryIf` to choose which errors are retried. A retry starts only after the failed attempt has ended, so a job never overlaps itself.
+- **`onDuplicate`**: new `AsyncQueue` / `AsyncQueue.autoStart` parameter taking `DuplicatePolicy.allow` (default), `join` (return the existing job's future; `ArgumentError` on a result type mismatch) or `drop` (the future fails with the new `DuplicateJobException`). Applies to `add` only; only labels you pass are checked.
+- On a closed queue, `add`'s future fails with `ClosedQueueException` instead of completing with `null`.
+- New exceptions: `JobCancelledException`, `DuplicateJobException`.
+- `QueueEvent.jobId`: an internal id that every job has, labeled or not.
+
+### Deprecated (removed in 4.0.0)
+- `addJob`: use `add`. `q.addJob((prev) => f(prev))` becomes `q.add((ctx) => f(ctx.previousResult), retries: 1)`.
+- `addJobThrow`: use `add`; a closed queue now fails the future instead of throwing.
+- `allowDuplicate` / `throwIfDuplicate`: use `onDuplicate` with `add`.
+
+### Notes
+- `add` has no `timeout` parameter, on purpose: a queue timeout can't stop the job, only stop waiting for it, which breaks the order. Put the timeout on the I/O call (dio, `package:http`, `Future.timeout`). `addJob` keeps its `timeout` until 4.0.0.
+- `addJob` is now a thin wrapper over the same internal path as `add`, so both share one queue, one order and one `previousResult` chain. Its behaviour is unchanged, including the timestamp label for unlabeled jobs.
+- `retry()` only affects jobs added with `addJob`. Jobs added with `add` use `retries` and `retryIf`.
+- Unlabeled `add` jobs have `jobLabel == null` in events and in `currentJobUpdate`; use `jobId` to tell them apart.
+- Errors thrown by `onCancel` callbacks or by `retryIf` have no job future to fail. They go to `onError`, or to the current zone's uncaught error handler when there is no `onError` (or it throws).
+
+### Bug Fixes
+- `stop()` during a job's `retryDelay` no longer lets the old delay call `currentJobUpdate(null)` while a newer job runs (also in 3.0.1).
+- a label shared by several queued jobs stays taken until the last of them finishes, so `addJob`'s duplicate check keeps seeing it.
+- The Dart and Flutter examples use `add`. The Flutter example also checks `ctx.isCancelled`, so CLEAR no longer shows results of stopped jobs.
+
 ## 3.0.1
 
 ### Bug Fixes
