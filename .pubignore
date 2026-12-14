@@ -1,0 +1,15 @@
+# Replaces .gitignore for `dart pub publish` in this directory, so it repeats
+# .gitignore's entries and adds files that are in git but not for package users.
+
+# From .gitignore
+.dart_tool/
+.packages
+build/
+pubspec.lock
+**/doc/api/
+doc/
+.vscode/
+
+# In git, not in the package
+CLAUDE.md
+plan/
