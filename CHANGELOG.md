@@ -1,8 +1,8 @@
-## 3.1.0-dev.1
+## 3.1.0
 
-> **Upgrading may fail your CI.** This release deprecates `addJob`, `addJobThrow`, `allowDuplicate` and `throwIfDuplicate`. Every use now shows a `deprecated_member_use` info. `flutter analyze` treats infos as errors by default, so a CI step that runs it will fail until you migrate those calls (see "Migrating from addJob" in the README) or run `flutter analyze --no-fatal-infos`. Nothing else breaks: the deprecated APIs behave exactly as in 3.0.1 until 4.0.0 removes them. A codemod, `async_queue_migrate`, is planned for 3.1.0.
+> **Upgrading may fail your CI.** This release deprecates `addJob`, `addJobThrow`, `allowDuplicate` and `throwIfDuplicate`. Every use now shows a `deprecated_member_use` info. `flutter analyze` treats infos as errors by default, so a CI step that runs it will fail until you migrate those calls (see "Migrating from addJob" in the README) or run `flutter analyze --no-fatal-infos`. Nothing else breaks: the deprecated APIs behave exactly as in 3.0.1 until 4.0.0 removes them. A codemod, `async_queue_migrate`, is planned for a later release.
 
-This is a prerelease. Pub does not give it to apps on `^3.0.0` unless they ask for it, and its API may still change before 3.1.0.
+The code is the same as in 3.1.0-dev.1.
 
 ### New Features
 - **`add<T>`**: `Future<T> add<T>(FutureOr<T> Function(JobContext ctx) job, {label, description, priority, retries, retryDelay, retryIf})`. The result type is inferred from the job, so `await q.add((ctx) => api.getUser())` is a `User`.
@@ -30,6 +30,10 @@ This is a prerelease. Pub does not give it to apps on `^3.0.0` unless they ask f
 - `stop()` during a job's `retryDelay` no longer lets the old delay call `currentJobUpdate(null)` while a newer job runs (also in 3.0.1).
 - a label shared by several queued jobs stays taken until the last of them finishes, so `addJob`'s duplicate check keeps seeing it.
 - The Dart and Flutter examples use `add`. The Flutter example also checks `ctx.isCancelled`, so CLEAR no longer shows results of stopped jobs.
+
+## 3.1.0-dev.1
+
+Prerelease of 3.1.0. See the notes above.
 
 ## 3.0.1
 
