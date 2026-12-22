@@ -8,7 +8,7 @@
 
 Ensure your list of async tasks executes in order, one after the other — FIFO, with priorities, retries, cancellation, and pause/resume.
 
-## What's new in 3.1.0-dev.1 (prerelease)
+## What's new in 3.1.0
 
 - **`add<T>`**: a typed replacement for `addJob`. `await q.add((ctx) => api.getUser())` gives you a `User`, not a `dynamic`.
 - **`JobContext`**: every job gets a `ctx` with `previousResult`, `label`, `attempt`, and a cancel signal (`isCancelled`, `onCancel`, `throwIfCancelled`).
@@ -50,7 +50,7 @@ Add the library to your pubspec.yaml dependencies:
 
 ```yaml
 dependencies:
-  async_queue: ^3.1.0-dev.1
+  async_queue: ^3.1.0
 ```
 
 Then import it wherever you want to use it:
@@ -278,7 +278,7 @@ q.add((ctx) => fetch(ctx.previousResult), retries: 1);
 Notes:
 - Jobs added with `add` and `addJob` share one queue, one order and one `previousResult` chain, so you can migrate one call at a time.
 - `allowDuplicate` / `throwIfDuplicate` only apply to `addJob`; `onDuplicate` only applies to `add`.
-- A codemod, `async_queue_migrate`, that rewrites these calls for you is planned for 3.1.0.
+- A codemod, `async_queue_migrate`, that rewrites these calls for you is planned for a later release.
 
 ## Flutter use cases
 
